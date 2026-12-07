@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -28,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -45,9 +49,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import cz.tankono.widget.data.db.PumpEntity
 import cz.tankono.widget.data.model.Currency
-import cz.tankono.widget.data.model.PriceEntry
 import cz.tankono.widget.data.model.PriceFormatter
 import cz.tankono.widget.data.model.PriceState
 import cz.tankono.widget.data.model.Product
@@ -63,21 +68,19 @@ import cz.tankono.widget.util.AppLogger
 import cz.tankono.widget.util.LocationProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.foundation.layout.size
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onNavigateToSettings: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: suspend () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var state by remember { mutableStateOf<PriceState?>(null) }
     var preferredNav by remember { mutableStateOf(NavigationApp.SYSTEM) }
-    var currency by remember { mutableStateOf(Currency.CZK) } // <-- PŘIDÁNO
+    var currency by remember { mutableStateOf(Currency.CZK) }
 
     var nearestPump by remember { mutableStateOf<PumpEntity?>(null) }
     var nearestDistanceKm by remember { mutableStateOf<Double?>(null) }
@@ -89,36 +92,31 @@ fun HomeScreen(
     var isRefreshing by remember { mutableStateOf(false) }
     val pullToRefreshState = rememberPullToRefreshState()
 
-    // Načtení dat
     suspend fun loadData() {
         state = PriceRepository(context).loadState()
     }
 
-    //LaunchedEffect(Unit) {
-    //    loadData()
-    //    try {
-    //        val settings = SettingsStore(context).settings.first()
-    //        preferredNav = settings.preferredNavigation
-    //        currency = settings.currency // <-- NAČTENÍ MĚNY
-    //    } catch (t: Throwable) {
-    //        AppLogger.e("HomeScreen: chyba při načítání nastavení", t)
-    //    }
-    //}
+    // Načtení nastavení (currency, preferredNav) – jednou při startu
+    LaunchedEffect(Unit) {
+        try {
+            val settings = SettingsStore(context).settings.first()
+            preferredNav = settings.preferredNavigation
+            currency = settings.currency
+        } catch (t: Throwable) {
+            AppLogger.e("HomeScreen: chyba při načítání nastavení", t)
+        }
+    }
 
     // Načtení dat při každém návratu do aplikace (ON_RESUME)
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                scope.launch {
-                    loadData()
-                }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch { loadData() }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
@@ -173,16 +171,20 @@ fun HomeScreen(
                 onRefresh = {
                     scope.launch {
                         isRefreshing = true
-                        onRefresh()
-                        kotlinx.coroutines.delay(1500)
-                        loadData()
-                        isRefreshing = false
+                        try {
+                            // ⬇️ suspend — čekáme, dokud forceRefresh() skutečně nedoběhne
+                            onRefresh()
+                            loadData()
+                        } catch (t: Throwable) {
+                            AppLogger.e("HomeScreen: refresh selhal", t)
+                        } finally {
+                            isRefreshing = false
+                        }
                     }
                 },
                 state = pullToRefreshState,
                 modifier = Modifier.fillMaxSize(),
                 indicator = {
-                    // Zobrazíme kolečko POUZE když probíhá refresh
                     if (isRefreshing) {
                         Box(
                             modifier = Modifier
@@ -224,7 +226,6 @@ fun HomeScreen(
                         )
                     }
 
-                    // --- CENY S DATEM VPRAVO ---
                     SettingsCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -257,8 +258,7 @@ fun HomeScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    
-                                    // Stará cena - bez závorek, se superscriptem, podle měny
+
                                     val oldValue = if (product.kind == Product.Kind.EXCHANGE) old?.czk else PriceFormatter.valueFor(old, currency)
                                     val oldText = buildPriceSpannable(oldValue, product.kind == Product.Kind.EXCHANGE || currency == Currency.CZK)
                                     Text(
@@ -269,7 +269,6 @@ fun HomeScreen(
                                         modifier = Modifier.width(60.dp)
                                     )
 
-                                    // Trend
                                     val arrow = if (old != null && cur != null) {
                                         val oldVal = if (product.kind == Product.Kind.EXCHANGE) old.czk else PriceFormatter.valueFor(old, currency)
                                         val curVal = if (product.kind == Product.Kind.EXCHANGE) cur.czk else PriceFormatter.valueFor(cur, currency)
@@ -289,7 +288,6 @@ fun HomeScreen(
                                         modifier = Modifier.width(20.dp)
                                     )
 
-                                    // Nová cena - se superscriptem, podle měny
                                     val newValue = if (product.kind == Product.Kind.EXCHANGE) cur.czk else PriceFormatter.valueFor(cur, currency)
                                     val newText = buildPriceSpannable(newValue, product.kind == Product.Kind.EXCHANGE || currency == Currency.CZK)
                                     Text(
@@ -305,14 +303,6 @@ fun HomeScreen(
                         }
                     }
 
-                    //OutlinedButton(
-                    //    onClick = onRefresh,
-                    //    colors = ButtonDefaults.outlinedButtonColors(contentColor = OnoRed),
-                    //    modifier = Modifier.fillMaxWidth()
-                    //) {
-                    //    Text("Aktualizovat data")
-                    //}
-
                     OutlinedButton(
                         onClick = onNavigateToSettings,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = OnoRed),
@@ -321,7 +311,6 @@ fun HomeScreen(
                         Text("Nastavení")
                     }
 
-                    // --- NOVÝ TEXT ---
                     Text(
                         text = "Aktualizace potáhnutím",
                         color = OnoRed.copy(alpha = 0.5f),
@@ -331,7 +320,6 @@ fun HomeScreen(
                             .padding(top = 0.dp),
                         textAlign = TextAlign.Center
                     )
-
                 }
             }
         }
@@ -353,14 +341,9 @@ fun HomeScreen(
     }
 }
 
-/**
- * Vytvoří text ceny s horním indexem (stejně jako na widgetu).
- * @param value Cena v haléřích (CZK) nebo tisícinách (EUR).
- * @param isCzk True pokud se má formátovat jako CZK (2 desetinná místa), false pro EUR (3 místa).
- */
 private fun buildPriceSpannable(value: Int?, isCzk: Boolean): AnnotatedString {
     if (value == null) return buildAnnotatedString { append("--") }
-    
+
     val whole: String
     val frac: String
     if (isCzk) {
@@ -370,14 +353,13 @@ private fun buildPriceSpannable(value: Int?, isCzk: Boolean): AnnotatedString {
         whole = (value / 1000).toString()
         frac = "%03d".format(value % 1000)
     }
-    
+
     val full = whole + frac
-    
+
     return buildAnnotatedString {
         append(full)
         val start = whole.length
         val end = full.length
-        
         addStyle(
             style = SpanStyle(
                 fontSize = 8.sp,

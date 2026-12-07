@@ -118,7 +118,7 @@ class MainActivity : ComponentActivity() {
                     SettingsScreen(
                         locationGranted = locationGrantedState,
                         onSave = { settings -> saveSettings(settings) },
-                        onRefresh = { refreshNow() },
+                        onRefresh = { refreshNow() },              // async wrapper – OK pro SettingsScreen
                         onExportLog = { exportLog() },
                         onOpenBatterySettings = { openBatterySettings() },
                         onRequestLocation = { requestLocationPermissionIfNeeded() },
@@ -130,7 +130,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     HomeScreen(
                         onNavigateToSettings = { showSettings = true },
-                        onRefresh = { refreshNow() }
+                        onRefresh = { doRefresh() }                // suspend lambda – pull-to-refresh počká
                     )
                 }
             }
@@ -213,19 +213,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun refreshNow() {
-        AppLogger.i("Manuální refresh – ceník + pumpy")
-        //Toast.makeText(this, getString(R.string.refreshing_toast), Toast.LENGTH_SHORT).show()
-        lifecycleScope.launch {
-            try {
-                val repo = cz.tankono.widget.data.repo.PriceRepository(this@MainActivity)
-                repo.forceRefresh()
-                cz.tankono.widget.widget.TankOnoWidget.requestUpdate(this@MainActivity)
-            } catch (t: Throwable) {
-                AppLogger.e("Chyba při forceRefresh ceníku", t)
-            }
+    /**
+     * Suspend verze refreshu – používá ji HomeScreen (pull-to-refresh) a čeká na dokončení.
+     * Po dobu běhu jsou vidět nová data až po skutečném dokončení forceRefresh().
+     */
+    private suspend fun doRefresh() {
+        AppLogger.i("doRefresh: manuální refresh – ceník + pumpy")
+        try {
+            val repo = cz.tankono.widget.data.repo.PriceRepository(this@MainActivity)
+            val changed = repo.forceRefresh()
+            AppLogger.i("doRefresh: forceRefresh hotov, changed=$changed")
+        } catch (t: Throwable) {
+            AppLogger.e("doRefresh: chyba při forceRefresh ceníku", t)
         }
         WorkScheduler.runPumpSyncNow(this)
+        cz.tankono.widget.widget.TankOnoWidget.requestUpdate(this)
+    }
+
+    /**
+     * Nesušpend wrapper – používá ho SettingsScreen (tam async nevadí).
+     */
+    private fun refreshNow() {
+        AppLogger.i("Manuální refresh – ceník + pumpy (async)")
+        lifecycleScope.launch { doRefresh() }
     }
 
     private fun exportLog() {
