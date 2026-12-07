@@ -94,14 +94,30 @@ fun HomeScreen(
         state = PriceRepository(context).loadState()
     }
 
-    LaunchedEffect(Unit) {
-        loadData()
-        try {
-            val settings = SettingsStore(context).settings.first()
-            preferredNav = settings.preferredNavigation
-            currency = settings.currency // <-- NAČTENÍ MĚNY
-        } catch (t: Throwable) {
-            AppLogger.e("HomeScreen: chyba při načítání nastavení", t)
+    //LaunchedEffect(Unit) {
+    //    loadData()
+    //    try {
+    //        val settings = SettingsStore(context).settings.first()
+    //        preferredNav = settings.preferredNavigation
+    //        currency = settings.currency // <-- NAČTENÍ MĚNY
+    //    } catch (t: Throwable) {
+    //        AppLogger.e("HomeScreen: chyba při načítání nastavení", t)
+    //    }
+    //}
+
+    // Načtení dat při každém návratu do aplikace (ON_RESUME)
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    loadData()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
